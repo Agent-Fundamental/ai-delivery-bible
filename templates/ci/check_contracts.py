@@ -7,9 +7,24 @@ import sys
 
 import yaml
 
+class RulepackLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        keys = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in keys:
+                    raise yaml.constructor.ConstructorError(None, None, "duplicate mapping key", key_node.start_mark)
+                keys.add(key)
+            except TypeError:
+                raise yaml.constructor.ConstructorError(None, None, "unhashable mapping key", key_node.start_mark)
+        return super().construct_mapping(node, deep=deep)
+
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 try:
-    RULES_YML = yaml.safe_load((ROOT / "contracts/rules.yml").read_text())
+    RULES_YML = yaml.load((ROOT / "contracts/rules.yml").read_text(), Loader=RulepackLoader)
 except (OSError, yaml.YAMLError) as exc:
     sys.exit(f"FAIL contracts/rules.yml - {exc}")
 
@@ -29,7 +44,8 @@ RULES = {"X1-no-floating-image-tags": x1_no_floating_image_tags}
 
 
 def validate_rulepack(data):
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1):
         raise ValueError("rulepack must be a mapping with version: 1")
     scope = data.get("scope_default")
     if not isinstance(scope, list) or not scope or any(not isinstance(s, str) or not s for s in scope):
@@ -65,12 +81,14 @@ def validate_rulepack(data):
 
 def _rel(path):
     p = pathlib.Path(path).resolve()
-    return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
+    if not p.is_relative_to(ROOT):
+        raise ValueError("file resolves outside repository")
+    return str(p.relative_to(ROOT))
 
 
 def check(path):
     rel = _rel(path)
-    text = pathlib.Path(path).read_text()
+    text = (ROOT / rel).read_text()
     fails = []
     for rule in RULES_YML["rules"]:
         rid = rule["id"]

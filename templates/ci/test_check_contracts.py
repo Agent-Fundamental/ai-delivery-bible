@@ -32,7 +32,12 @@ def _project(tmp_path):
     (tmp_path / "contracts").mkdir()
     shutil.copy(cc.__file__, tmp_path / "ci/check_contracts.py")
     path = tmp_path / "contracts/rules.yml"
-    path.write_text(yaml.safe_dump(cc.RULES_YML))
+    path.write_text(yaml.safe_dump({
+        "version": 1,
+        "scope_default": ["**/*.yaml", "**/*.yml"],
+        "rules": [{"id": "X1-no-floating-image-tags"}],
+        "waivers": {},
+    }))
     return path
 
 
@@ -88,3 +93,49 @@ def test_duplicate_rule_cannot_claim_two_checks():
     data = dict(cc.RULES_YML, rules=cc.RULES_YML["rules"] * 2)
     with pytest.raises(ValueError, match="duplicate"):
         cc.validate_rulepack(data)
+
+
+def test_fixture_does_not_inherit_project_scope_or_waivers(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "RULES_YML", dict(cc.RULES_YML,
+                        scope_default=["k8s/*.yaml"],
+                        waivers={"X1-no-floating-image-tags": {"deployment.yml": "waived"}}))
+    _project(tmp_path)
+    (tmp_path / "deployment.yml").write_text("image: nginx:latest\n")
+    assert _run(tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("version", [True, 1.0, "1"])
+def test_version_requires_integer(tmp_path, version):
+    path = _project(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["version"] = version
+    path.write_text(yaml.safe_dump(data))
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "version: 1" in result.stdout
+
+
+@pytest.mark.parametrize("duplicate", ["rules: []", "version: 2", "waivers: {}"])
+def test_duplicate_yaml_mapping_key_is_rejected(tmp_path, duplicate):
+    path = _project(tmp_path)
+    path.write_text(path.read_text() + duplicate + "\n")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "duplicate mapping key" in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_scope_rejects_symlink_outside_repository(tmp_path, kind):
+    project = tmp_path / "project"
+    project.mkdir()
+    _project(project)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.yml").write_bytes(b"\xff")
+    if kind == "file":
+        (project / "linked.yml").symlink_to(outside / "secret.yml")
+    else:
+        (project / "linked").symlink_to(outside, target_is_directory=True)
+    result = _run(project)
+    assert result.returncode == 1
+    assert "outside repository" in result.stdout
