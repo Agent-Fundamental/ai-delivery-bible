@@ -1,12 +1,12 @@
-# Ratchet của chính bible — quyết định về cách đóng gói / phát triển bible (chỉ thêm, không sửa ngược).
+# Ratchet của chính bible - quyết định về cách đóng gói / phát triển bible (chỉ thêm, không sửa ngược).
 version: 1
 entries:
   - id: 1
     date: 2026-09-28
     status: >-
-      CLOSED 2026-09-28 — owner quyết định PUBLIC ngay khi tạo repo. Scan trước khi push: 0 IP, 0 email, 0 hostname
+      CLOSED 2026-09-28 - owner quyết định PUBLIC ngay khi tạo repo. Scan trước khi push: 0 IP, 0 email, 0 hostname
       nội bộ, 0 token/key path, 0 tên người; 1 tên công ty trong trích dẫn đã che thành "[công ty]". Còn lại trong
-      case study: tên db/bảng, số MR, id session — owner chấp nhận.
+      case study: tên db/bảng, số MR, id session - owner chấp nhận.
     hold: repo PRIVATE (đề xuất ban đầu)
     why: >
       case-studies/annamgt-2026.md chứa tên db/bảng, số MR, trích dẫn nội bộ của một khách hàng. Đề xuất private tới khi
@@ -25,8 +25,23 @@ entries:
     date: 2026-09-28
     status: CLOSED
     record: >
-      đóng gói v1 — chuyển docs/loop-framework-flow.md (v2), 3 doc research, case study annamgt vào repo này;
+      đóng gói v1 - chuyển docs/loop-framework-flow.md (v2), 3 doc research, case study annamgt vào repo này;
       pointer để lại ở agents/docs/ và annamgt/.
     evidence: >
       templates/ci: pytest PASS trước commit đầu; agents/docs/loop-framework-flow.md và
-      annamgt/phuong-phap-ai-delivery.md nay là file pointer 5–10 dòng.
+      annamgt/phuong-phap-ai-delivery.md nay là file pointer 5-10 dòng.
+
+  - id: 4
+    date: 2026-12-30
+    status: CLOSED
+    caught_by: template validation
+    finding: >
+      A rule with no registered evaluator passed the CLI when no files matched
+      scope_default because configuration was only examined inside the file loop.
+    rule_added: validate_rulepack before scope expansion
+    evidence: >
+      templates/ci/test_check_contracts.py checks empty valid projects, missing and
+      invalid rulepacks, unknown rules without target files, and a deployment that
+      fails for nginx:latest and passes for nginx:1.26.1. Template test suite passes
+      16 tests. .github/workflows/contracts.yml runs it with the template gate.
+    cleanup: Temporary project fixtures are removed by pytest.

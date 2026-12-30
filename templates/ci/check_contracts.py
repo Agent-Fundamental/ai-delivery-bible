@@ -1,70 +1,127 @@
 #!/usr/bin/env python3
-"""Contract evaluator — chạy rulepack contracts/rules.yml lên file trong scope.
-Không guide, chỉ rule: mỗi FAIL in rõ rule id + file + lý do. Exit 1 nếu có FAIL.
-Usage: python3 ci/check_contracts.py [file ...]   (mặc định: scope_default trong rules.yml)
-Thêm rule = 1 entry trong rules.yml + 1 hàm trong RULES dưới đây + 1 test âm trong test_check_contracts.py.
-"""
-import glob, pathlib, re, sys
+"""Evaluate contracts/rules.yml against explicit files or its configured scope."""
+import glob
+import pathlib
+import re
+import sys
+
 import yaml
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-RULES_YML = yaml.safe_load((ROOT / "contracts/rules.yml").read_text())
-P = RULES_YML.get("params") or {}
-WAIVERS = RULES_YML.get("waivers") or {}
+class RulepackLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        keys = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                if key in keys:
+                    raise yaml.constructor.ConstructorError(None, None, "duplicate mapping key", key_node.start_mark)
+                keys.add(key)
+            except TypeError:
+                raise yaml.constructor.ConstructorError(None, None, "unhashable mapping key", key_node.start_mark)
+        return super().construct_mapping(node, deep=deep)
 
-IMAGE_RE = re.compile(r"^\s*-?\s*image:\s*['\"]?([^'\"\s#]+)", re.M)  # cho cả dòng list "- image:"
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+try:
+    RULES_YML = yaml.load((ROOT / "contracts/rules.yml").read_text(), Loader=RulepackLoader)
+except (OSError, yaml.YAMLError) as exc:
+    sys.exit(f"FAIL contracts/rules.yml - {exc}")
+
+IMAGE_RE = re.compile(r"^\s*-?\s*image:\s*['\"]?([^'\"\s#]+)", re.M)
 
 
 def x1_no_floating_image_tags(path, text):
-    """image phải có tag cụ thể; cấm :latest và thiếu tag. Digest (@sha256:...) coi là pin."""
     for img in IMAGE_RE.findall(text):
         if "@sha256:" in img:
             continue
         name, _, tag = img.rpartition(":")
-        # không có ':' → không tag; ':' chỉ là port registry (tag chứa '/') → cũng không tag
-        if not name or "/" in tag or tag == "latest":
-            yield f"image '{img}' không pin tag"
+        if not name or "/" in tag or tag == "latest" or not tag:
+            yield f"image '{img}' does not pin a tag"
 
 
-RULES = {
-    "X1-no-floating-image-tags": x1_no_floating_image_tags,
-}
+RULES = {"X1-no-floating-image-tags": x1_no_floating_image_tags}
+
+
+def validate_rulepack(data):
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1):
+        raise ValueError("rulepack must be a mapping with version: 1")
+    scope = data.get("scope_default")
+    if not isinstance(scope, list) or not scope or any(not isinstance(s, str) or not s for s in scope):
+        raise ValueError("scope_default must contain at least one file pattern")
+    for pattern in scope:
+        if pathlib.Path(pattern).is_absolute() or ".." in pathlib.Path(pattern).parts:
+            raise ValueError("scope_default patterns must stay within the repository")
+    rules = data.get("rules")
+    if not isinstance(rules, list) or not rules:
+        raise ValueError("rules must contain at least one rule")
+    seen = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("id"), str):
+            raise ValueError("each rule must have an id")
+        rid = rule["id"]
+        if rid not in RULES:
+            raise ValueError(f"{rid}: no evaluator registered")
+        if rid in seen:
+            raise ValueError(f"{rid}: duplicate rule")
+        seen.add(rid)
+    waivers = data.get("waivers", {})
+    if waivers is None:
+        waivers = {}
+    if not isinstance(waivers, dict):
+        raise ValueError("waivers must be a mapping")
+    for rid, paths in waivers.items():
+        if rid not in seen or not isinstance(paths, dict):
+            raise ValueError("waivers must map enabled rules to file paths and reasons")
+        if any(not isinstance(path, str) or not isinstance(reason, str) or not reason.strip()
+               for path, reason in paths.items()):
+            raise ValueError("each waiver must have a file path and a nonempty reason")
 
 
 def _rel(path):
     p = pathlib.Path(path).resolve()
-    return str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p)
+    if not p.is_relative_to(ROOT):
+        raise ValueError("file resolves outside repository")
+    return str(p.relative_to(ROOT))
 
 
 def check(path):
     rel = _rel(path)
-    text = pathlib.Path(path).read_text()
+    text = (ROOT / rel).read_text()
     fails = []
     for rule in RULES_YML["rules"]:
-        fn = RULES.get(rule["id"])
+        rid = rule["id"]
+        fn = RULES.get(rid)
         if fn is None:
-            fails.append(f"{rule['id']}: khai trong rules.yml nhưng chưa có evaluator")
+            fails.append(f"{rid}: no evaluator registered")
             continue
-        if rel in (WAIVERS.get(rule["id"]) or {}):
+        if rel in ((RULES_YML.get("waivers") or {}).get(rid) or {}):
             continue
-        fails += [f"{rule['id']}: {msg}" for msg in fn(rel, text)]
+        fails += [f"{rid}: {msg}" for msg in fn(rel, text)]
     return fails
 
 
 def main(argv):
-    files = argv or [
-        f for pat in RULES_YML["scope_default"]
-        for f in glob.glob(str(ROOT / pat), recursive=True)
-        if "/contracts/" not in f and "/ci/" not in f and "/.git/" not in f
-    ]
-    bad = 0
-    for f in sorted(files):
-        for msg in check(f):
-            print(f"FAIL {_rel(f)} — {msg}")
-            bad += 1
-    print(f"{'FAIL' if bad else 'OK'} {len(RULES_YML['rules'])} rule × {len(files)} file, {bad} vi phạm")
-    sys.exit(1 if bad else 0)
+    try:
+        validate_rulepack(RULES_YML)
+        files = argv or [
+            f for pat in RULES_YML["scope_default"]
+            for f in glob.glob(str(ROOT / pat), recursive=True)
+            if pathlib.Path(f).is_file()
+            and not {"contracts", "ci", ".git"}.intersection(pathlib.Path(f).relative_to(ROOT).parts)
+        ]
+        bad = 0
+        for f in sorted(set(files)):
+            for msg in check(f):
+                print(f"FAIL {_rel(f)} - {msg}")
+                bad += 1
+    except (OSError, UnicodeError, ValueError) as exc:
+        print(f"FAIL contracts - {exc}")
+        return 1
+    print(f"{'FAIL' if bad else 'OK'} {len(RULES_YML['rules'])} rule(s), {len(set(files))} file(s), {bad} violation(s)")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

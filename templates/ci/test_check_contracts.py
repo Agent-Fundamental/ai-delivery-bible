@@ -1,6 +1,11 @@
-"""Test âm cho evaluator: mỗi rule phải có ít nhất 1 case FAIL và 1 case PASS.
-Chạy: python3 -m pytest ci -q  (từ root repo)."""
+"""Contract checks and failures that must block an empty project."""
+import shutil
+import subprocess
+import sys
+
 import check_contracts as cc
+import pytest
+import yaml
 
 
 def _x1(text):
@@ -8,18 +13,129 @@ def _x1(text):
 
 
 def test_x1_flags_latest_and_missing_tag():
-    assert _x1("image: nginx:latest")
-    assert _x1("image: nginx")
-    assert _x1("image: registry.local:5000/app")          # ':' chỉ là port → vẫn thiếu tag
+    for image in ("nginx:latest", "nginx", "nginx:", "registry.local:5000/app"):
+        assert _x1(f"image: {image}")
     assert _x1("  - image: 'quay.io/strimzi/kafka:latest'")
 
 
 def test_x1_passes_pinned():
-    assert not _x1("image: nginx:1.27.1")
-    assert not _x1("image: registry.local:5000/app:1.2.3")
-    assert not _x1("image: app@sha256:0123abcd")
+    for image in ("nginx:1.27.1", "registry.local:5000/app:1.2.3", "app@sha256:0123abcd"):
+        assert not _x1(f"image: {image}")
 
 
 def test_every_rule_in_yml_has_evaluator():
-    ids = {r["id"] for r in cc.RULES_YML["rules"]}
-    assert ids <= set(cc.RULES), f"thiếu evaluator cho {ids - set(cc.RULES)}"
+    cc.validate_rulepack(cc.RULES_YML)
+
+
+def _project(tmp_path):
+    (tmp_path / "ci").mkdir()
+    (tmp_path / "contracts").mkdir()
+    shutil.copy(cc.__file__, tmp_path / "ci/check_contracts.py")
+    path = tmp_path / "contracts/rules.yml"
+    path.write_text(yaml.safe_dump({
+        "version": 1,
+        "scope_default": ["**/*.yaml", "**/*.yml"],
+        "rules": [{"id": "X1-no-floating-image-tags"}],
+        "waivers": {},
+    }))
+    return path
+
+
+def _run(tmp_path):
+    return subprocess.run([sys.executable, "ci/check_contracts.py"], cwd=tmp_path,
+                          capture_output=True, text=True)
+
+
+def test_empty_project_accepts_valid_rulepack(tmp_path):
+    _project(tmp_path)
+    result = _run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "0 file(s)" in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["missing", "yaml", "null", "unknown", "empty_rules", "empty_scope", "waivers"])
+def test_invalid_rulepack_blocks_even_without_target_files(tmp_path, kind):
+    path = _project(tmp_path)
+    if kind == "missing":
+        path.unlink()
+    elif kind == "yaml":
+        path.write_text("rules: [")
+    elif kind == "null":
+        path.write_text("null")
+    else:
+        data = yaml.safe_load(path.read_text())
+        if kind == "unknown":
+            data["rules"][0]["id"] = "missing-evaluator"
+        elif kind == "empty_rules":
+            data["rules"] = []
+        elif kind == "empty_scope":
+            data["scope_default"] = []
+        else:
+            data["waivers"] = []
+        path.write_text(yaml.safe_dump(data))
+    result = _run(tmp_path)
+    assert result.returncode != 0
+    assert "FAIL" in result.stdout + result.stderr
+
+
+def test_installed_gate_rejects_then_accepts_image(tmp_path):
+    _project(tmp_path)
+    deployment = tmp_path / "deployment.yml"
+    deployment.write_text("image: nginx:latest\n")
+    result = _run(tmp_path)
+    assert result.returncode == 1 and "nginx:latest" in result.stdout
+    deployment.write_text("image: nginx:1.26.1\n")
+    result = _run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_duplicate_rule_cannot_claim_two_checks():
+    data = dict(cc.RULES_YML, rules=cc.RULES_YML["rules"] * 2)
+    with pytest.raises(ValueError, match="duplicate"):
+        cc.validate_rulepack(data)
+
+
+def test_fixture_does_not_inherit_project_scope_or_waivers(tmp_path, monkeypatch):
+    monkeypatch.setattr(cc, "RULES_YML", dict(cc.RULES_YML,
+                        scope_default=["k8s/*.yaml"],
+                        waivers={"X1-no-floating-image-tags": {"deployment.yml": "waived"}}))
+    _project(tmp_path)
+    (tmp_path / "deployment.yml").write_text("image: nginx:latest\n")
+    assert _run(tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("version", [True, 1.0, "1"])
+def test_version_requires_integer(tmp_path, version):
+    path = _project(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data["version"] = version
+    path.write_text(yaml.safe_dump(data))
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "version: 1" in result.stdout
+
+
+@pytest.mark.parametrize("duplicate", ["rules: []", "version: 2", "waivers: {}"])
+def test_duplicate_yaml_mapping_key_is_rejected(tmp_path, duplicate):
+    path = _project(tmp_path)
+    path.write_text(path.read_text() + duplicate + "\n")
+    result = _run(tmp_path)
+    assert result.returncode == 1
+    assert "duplicate mapping key" in result.stderr
+
+
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_scope_rejects_symlink_outside_repository(tmp_path, kind):
+    project = tmp_path / "project"
+    project.mkdir()
+    _project(project)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.yml").write_bytes(b"\xff")
+    if kind == "file":
+        (project / "linked.yml").symlink_to(outside / "secret.yml")
+    else:
+        (project / "linked").symlink_to(outside, target_is_directory=True)
+    result = _run(project)
+    assert result.returncode == 1
+    assert "outside repository" in result.stdout
