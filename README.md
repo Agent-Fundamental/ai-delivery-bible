@@ -4,20 +4,20 @@ Cách triển khai dự án bằng AI agent mà không lạc: **trạng thái d�
 (contract · runtime check · ratchet · spike evidence), agent đề xuất và chứng minh, người chất vấn và
 phủ quyết. Rút từ 3 tháng chạy thật trên một data platform (07→09/2026) và nghiên cứu loop engineering.
 
-> Repo **PUBLIC** (ratchet #1): `case-studies/` đã quét trước khi đẩy — không IP/email/hostname/token/tên người;
+> Repo **PUBLIC** (ratchet #1): `case-studies/` đã quét trước khi đẩy - không IP/email/hostname/token/tên người;
 > còn tên db/bảng, số MR, id session của một dự án thật, chủ repo chấp nhận. Thêm case study mới → quét lại như vậy.
 
 ## Đọc gì trước
 
 | Bạn cần | Đọc |
 |---|---|
-| Nguyên lý, vòng lặp 8 bước, gate, autonomy — **bible chính** | `docs/loop-framework-flow.md` (v2, 2026-09-28) |
+| Nguyên lý, vòng lặp 8 bước, gate, autonomy - **bible chính** | `docs/loop-framework-flow.md` (v2, 2026-09-28) |
 | Phương pháp đã chạy thật, có trích dẫn và ngày | `case-studies/annamgt-2026.md` |
 | Vì sao loop cần evaluator riêng và memory trên đĩa | `research/loop-engineering-overview.md` |
 | Copy vào dự án mới | `templates/` |
 | Quyết định về chính bible này | `ratchet.yml` |
 
-## Áp vào dự án mới — một buổi
+## Áp vào dự án mới - một buổi
 
 1. Copy `templates/CLAUDE.md` vào root workspace, `templates/AGENTS.md` vào từng repo. Điền, giữ ≤ 15 dòng.
 2. Mỗi repo: `mkdir contracts ci`, copy `templates/contracts/*.yml` + `templates/ci/check_contracts.py`,
@@ -27,6 +27,19 @@ phủ quyết. Rút từ 3 tháng chạy thật trên một data platform (07→
    và kiểm tra pipeline có **chạy thật** (runner sống). Gate không có bằng chứng chạy không phải gate.
 4. Giả định kỹ thuật rủi ro nhất → spike theo `templates/docs/spikes/TEMPLATE.md` **trước** khi viết contract.
 5. Dự án có FE/BE hoặc agent client → `templates/openapi/README.md`.
+
+## Dùng với Agent Fleet
+
+Trong repo dự án, chạy `fleet init --ci` để xem trước, rồi
+`fleet init --ci --apply` để cài contract, evaluator và GitHub Actions.
+Điền lại `AGENTS.md` và rule mẫu theo dự án. Workflow cài tại
+`.github/workflows/contracts-gate.yml`, chạy test evaluator và contract gate trên
+push và PR. Repo này cũng chạy hai kiểm tra đó cho chính `templates/`.
+
+Rulepack thiếu, YAML lỗi hoặc rule chưa có evaluator đều làm gate thất bại,
+kể cả khi chưa có file trong scope. Rulepack hợp lệ với scope chưa có file vẫn
+được chấp nhận. Khi dùng LoopKit qua Fleet, bật quyền chạy contract đáng tin cậy
+để kiểm tra cùng rulepack trước khi xét duyệt thay đổi.
 
 ## Vòng lặp hằng ngày
 
