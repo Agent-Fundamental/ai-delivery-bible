@@ -8,4 +8,4 @@
 - Sau mỗi merge / PUT / patch: verify state (GET lại, assert nội dung).
 - Deliverable cho người ngoài: <thư mục> — sinh bằng generator, có ngày + banner; không sửa tay artifact.
 - Không attribution AI trong commit/MR. Author: <email>.
-- Bible: github.com/luongnamkhanh/ai-delivery-bible
+- Bible: github.com/Agent-Fundamental/ai-delivery-bible
